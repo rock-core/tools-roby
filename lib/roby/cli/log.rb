@@ -252,7 +252,8 @@ module Roby
 
                 while data = stream.load_one_cycle
                     data.each_slice(4) do |m, sec, usec, args|
-                        header = "#{Time.at(sec, usec)} #{m} "
+                        time = Roby.format_time(Time.at(sec, usec))
+                        header = "#{time} #{m} "
                         puts "#{header} #{args.map(&:to_s).join('  ')}"
                         header = " " * header.size
                         if rebuilder
