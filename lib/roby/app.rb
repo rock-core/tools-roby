@@ -1350,6 +1350,8 @@ module Roby
             logfile = DRoby::Logfile::Writer.new(event_io, plugins: plugins.map { |n, _| n })
 
             @droby_event_logger = EventLogging::DRobyEventLogger.new(logfile)
+            @droby_event_logger.stats_mode = (log["events"] == "stats")
+            @droby_event_logger.log_timepoints = log_timepoints?
             @droby_event_logger.register_executable_plan(plan)
             plan.add_event_logger(@droby_event_logger)
             plan.execution_engine.add_event_logger(@droby_event_logger)
