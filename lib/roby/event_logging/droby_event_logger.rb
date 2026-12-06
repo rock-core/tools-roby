@@ -164,7 +164,7 @@ module Roby
             end
 
             def dump_timepoint(event, time, args)
-                return if stats_mode? || !log_timepoints?
+                return unless log_timepoints?
 
                 synchronize do
                     @current_cycle << event << time.tv_sec << time.tv_usec << args
@@ -198,7 +198,8 @@ module Roby
                     logfile.flush if sync?
                     @current_cycle.clear
                 end
-            ensure @dump_time += (Time.now - start)
+            ensure
+                @dump_time += (Time.now - start)
             end
 
             # Main dump loop if the logger is threaded
