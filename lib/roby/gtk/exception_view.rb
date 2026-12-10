@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Roby
-    module GUI
+    module GTK
         class ExceptionRendering < MetaRuby::GUI::ExceptionRendering
             attr_reader :excluded_patterns
 

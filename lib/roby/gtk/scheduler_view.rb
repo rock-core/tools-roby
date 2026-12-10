@@ -1,20 +1,26 @@
 # frozen_string_literal: true
 
+require "gtk4"
 require "erb"
 require "cgi"
 
 module Roby
-    module GUI
+    module GTK
         # View for scheduling-related log events
-        class SchedulerView < Qt::Widget
-            def initialize(*)
-                super
+        class SchedulerView < Gtk::ScrolledWindow
+            def initialize
+                super()
+                set_policy(:automatic, :automatic)
 
-                @text_view = Qt::TextBrowser.new
-                @text_view.read_only = true
-                @text_view.accept_rich_text = true
-                @layout = Qt::VBoxLayout.new(self)
-                @layout.add_widget(@text_view)
+                @label = Gtk::Label.new
+                @label.set_wrap(true)
+                @label.set_xalign(0.0)
+                @label.set_yalign(0.0)
+                @label.set_selectable(true)
+                @label.set_use_markup(true)
+                set_child(@label)
+
+                set_vexpand(true)
             end
 
             def resources_dir
@@ -58,13 +64,35 @@ module Roby
                 code = erb.result(binding)
                 return if @code == code
 
-                scroll_position = @text_view.vertical_scroll_bar.slider_position
-                @code = @text_view.html = code
-                @text_view.vertical_scroll_bar.slider_position = scroll_position
+                scroll_position = vadjustment.value
+                @code = code
+                @label.set_markup(html_to_markup(code))
+                GLib::Idle.add do
+                    vadjustment.value = scroll_position
+                    false
+                end
             end
 
             def contents_height
-                size_hint.height
+                @label.height
+            end
+
+            private
+
+            # Convert the (very small) HTML subset produced by the ERB
+            # template into Pango markup, which Gtk::Label understands.
+            def html_to_markup(html)
+                result = html.dup
+                result.gsub!(/<div[^>]*>/, "")
+                result.gsub!(%r{</div>}, "\n")
+                result.gsub!(/<ul[^>]*>/, "\n")
+                result.gsub!(%r{</ul>}, "\n")
+                result.gsub!(/<li[^>]*>/, "  - ")
+                result.gsub!(%r{</li>}, "\n")
+                result.gsub!(/<pre[^>]*>/, "<tt>")
+                result.gsub!(%r{</pre>}, "</tt>")
+                result.gsub!(%r{<br\s*/?>}, "\n")
+                result
             end
         end
     end

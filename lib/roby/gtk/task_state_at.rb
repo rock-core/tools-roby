@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Roby
-    module GUI
+    module GTK
         # Determine the state a task had at a certain point in time, for display
         # purposes
         #

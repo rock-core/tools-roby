@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Roby
-    module GUI
+    module GTK
         module TaskDisplayConfiguration
             # A set of prefixes that should be removed from the task names
             attribute(:removed_prefixes) { Set.new }

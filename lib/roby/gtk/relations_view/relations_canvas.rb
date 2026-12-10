@@ -1,14 +1,16 @@
 # frozen_string_literal: true
 
-require "roby/gui/qt4_toMSecsSinceEpoch"
+require "set"
 require "utilrb/module/attr_predicate"
-require "roby/gui/task_display_configuration"
-require "roby/gui/plan_dot_layout"
-require "roby/gui/styles"
-require "roby/gui/task_state_at"
+require "roby/gtk/geometry"
+require "roby/gtk/canvas_scene"
+require "roby/gtk/task_display_configuration"
+require "roby/gtk/plan_dot_layout"
+require "roby/gtk/styles"
+require "roby/gtk/task_state_at"
 
 module Roby
-    module GUI
+    module GTK
         module RelationsCanvasPlanObject
             def display_parent; end
 
@@ -60,9 +62,9 @@ module Roby
 
             def display_create(display)
                 scene = display.scene
-                circle = scene.add_ellipse(-EVENT_CIRCLE_RADIUS, -EVENT_CIRCLE_RADIUS, EVENT_CIRCLE_RADIUS * 2, EVENT_CIRCLE_RADIUS * 2)
+                circle = scene.add_ellipse(-EVENT_CIRCLE_RADIUS, -EVENT_CIRCLE_RADIUS,
+                                           EVENT_CIRCLE_RADIUS * 2, EVENT_CIRCLE_RADIUS * 2)
                 text   = scene.add_text(display_name(display))
-                circle.singleton_class.class_eval { attr_accessor :text }
                 circle.z_value = EVENT_LAYER
 
                 text.parent_item = circle
@@ -151,7 +153,7 @@ module Roby
 
                 if @width != width || @height != height
                     @width, @height = width, height
-                    coords = Qt::RectF.new(-(width / 2), -(height / 2), width, height)
+                    coords = RectF.new(-(width / 2), -(height / 2), width, height)
                     graphics_item.rect = coords
                 end
 
@@ -161,19 +163,18 @@ module Roby
 
             def display_create(display)
                 scene = display.scene
-                rect = scene.add_rect Qt::RectF.new(0, 0, 0, 0)
+                rect = scene.add_rect(RectF.new(0, 0, 0, 0))
                 text = scene.add_text display_name(display)
-                rect.brush = Qt::Brush.new(TASK_BRUSH_COLORS[:pending])
-                rect.pen   = Qt::Pen.new(TASK_PEN_COLORS[:pending])
+                rect.brush = Brush.new(TASK_BRUSH_COLORS[:pending])
+                rect.pen   = Pen.new(TASK_PEN_COLORS[:pending])
                 @displayed_state = :pending
                 text.parent_item = rect
-                rect.singleton_class.class_eval { attr_accessor :text }
                 rect.text = text
                 rect.z_value = TASK_LAYER
 
                 @width, @height = nil
 
-                rect.set_data(0, Qt::Variant.new(self.object_id.to_s))
+                rect.set_data(0, self.object_id.to_s)
                 rect
             end
 
@@ -207,17 +208,17 @@ module Roby
             attr_reader :displayed_state
 
             def update_graphics(display, graphics_item)
-                new_state = GUI.task_state_at(self, display.current_time)
+                new_state = GTK.task_state_at(self, display.current_time)
                 finalized = finalization_time && finalization_time <= display.current_time
                 if displayed_state != [new_state, finalized]
                     if finalized
-                        pen = Qt::Pen.new(TASK_PEN_COLORS[:finalized])
+                        pen = Pen.new(TASK_PEN_COLORS[:finalized])
                         pen.width = 4
                         graphics_item.pen   = pen
                     else
-                        graphics_item.pen   = Qt::Pen.new(TASK_PEN_COLORS[new_state])
+                        graphics_item.pen   = Pen.new(TASK_PEN_COLORS[new_state])
                     end
-                    graphics_item.brush = Qt::Brush.new(TASK_BRUSH_COLORS[new_state])
+                    graphics_item.brush = Brush.new(TASK_BRUSH_COLORS[new_state])
                     @displayed_state = [new_state, finalized]
                 end
 
@@ -273,20 +274,27 @@ module Roby
                 display.update
                 scene = display.scene
 
-                svg = Qt::SvgGenerator.new
-                if path = options[:path]
-                    svg.file_name = path
+                path = options[:path]
+                file = nil
+                if path
+                    surface = Cairo::SVGSurface.new(path, Integer(scene.width), Integer(scene.height))
                 else
-                    buffer = svg.output_device = Qt::Buffer.new
+                    require "tempfile"
+                    file = Tempfile.new(["roby_task", ".svg"])
+                    surface = Cairo::SVGSurface.new(file.path,
+                                                    Integer(scene.width), Integer(scene.height))
                 end
-                svg.size = Qt::Size.new(Integer(scene.width), Integer(scene.height))
-                painter = Qt::Painter.new
-                painter.begin(svg)
-                scene.render(painter)
-                painter.end
-                unless path
-                    buffer.data
-                end
+                cr = Cairo::Context.new(surface)
+                cr.set_source_rgb(1, 1, 1)
+                cr.paint
+                scene.draw(cr)
+                surface.finish
+
+                return if path
+
+                data = File.binread(file.path)
+                file.close!
+                data
             end
         end
 
@@ -306,11 +314,10 @@ module Roby
             end
 
             def display_create(display)
-                scene = display.scene
                 item = super
 
                 brush = item.brush
-                brush.style = Qt::BDiagPattern
+                brush.style = :b_diag
                 item.brush = brush
                 item
             end
@@ -330,12 +337,10 @@ module Roby
 
             def display_create(display)
                 scene = display.scene
-                pen = Qt::Pen.new
+                pen = Pen.new
                 pen.width      = PLAN_STROKE_WIDTH
-                pen.style      = Qt::SolidLine
-                pen.cap_style  = Qt::SquareCap
-                pen.join_style = Qt::RoundJoin
-                scene.add_rect Qt::RectF.new(0, 0, 0, 0), pen
+                pen.style      = :solid
+                scene.add_rect RectF.new(0, 0, 0, 0), pen
             end
 
             def display_parent
@@ -356,43 +361,6 @@ module Roby
         Roby::Task.include RelationsCanvasTask
         Roby::Transaction::TaskProxy.include RelationsCanvasTaskProxy
         Roby::Plan.include RelationsCanvasPlan
-
-        class Qt::GraphicsScene
-            attr_reader :default_arrow_pen, :default_arrow_brush
-
-            def add_arrow(size, pen = nil, brush = nil)
-                @default_arrow_pen   ||= Qt::Pen.new(ARROW_COLOR)
-                @default_arrow_brush ||= Qt::Brush.new(ARROW_COLOR)
-
-                @arrow_points ||= (1..4).map { Qt::PointF.new(0, 0) }
-                @arrow_points[1].x = -size
-                @arrow_points[1].y = size / 2
-                @arrow_points[2].x = -size
-                @arrow_points[2].y = -size / 2
-                polygon = Qt::PolygonF.new(@arrow_points)
-                @arrow_line ||= Qt::LineF.new(-1, 0, 0, 0)
-
-                ending = add_polygon polygon, (pen || default_arrow_pen), (brush || default_arrow_brush)
-                line   = add_line @arrow_line
-
-                @arrow_id ||= 0
-                id = (@arrow_id += 1)
-                line.setData(0, Qt::Variant.new(id.to_s))
-                ending.setData(0, Qt::Variant.new(id.to_s))
-
-                line.parent_item = ending
-                ending.singleton_class.class_eval do
-                    attr_accessor :line
-
-                    def pen=(pen)
-                        super
-                        line.pen = pen
-                    end
-                end
-                ending.line = line
-                ending
-            end
-        end
 
         def self.intersect_rect(w, h, from, to)
             to_x, to_y = *to
@@ -444,32 +412,32 @@ module Roby
             length = Math.sqrt(dx**2 + dy**2)
 
             # arrow.line.set_line from[0], from[1], to[0], to[1]
-            arrow.resetMatrix
+            arrow.reset_matrix
             arrow.line.set_line(-length, 0, 0, 0)
             arrow.translate to[0], to[1]
             arrow.rotate(alpha * 180 / Math::PI)
             arrow
         end
 
-        class RelationsCanvas < Qt::Object
+        class RelationsCanvas
             # Common configuration options for displays that represent tasks
             include TaskDisplayConfiguration
 
-            # The Qt::GraphicsScene we are manipulating
+            # The {CanvasScene} we are manipulating
             attr_reader :scene
 
             # The set of plans that should be displayed
             attr_reader :plans
 
-            # A [object, object, relation] => GraphicsItem mapping of arrows
+            # A [object, object, relation] => item mapping of arrows
             attr_reader :arrows
 
-            # A [object, object, relation] => GraphicsItem mapping of arrows
+            # A [object, object, relation] => item mapping of arrows
             attr_reader :last_arrows
 
             attr_reader :free_arrows, :current_color, :relation_colors, :relation_pens, :relation_brushes, :display_policy, :current_time
 
-            # A DRbObject => GraphicsItem mapping
+            # A DRbObject => item mapping
             attr_reader :graphics
 
             # The set of objects that are to be shown at the last update
@@ -485,6 +453,10 @@ module Roby
             # A pool of arrows items used to display the event signalling
             attr_reader :signal_arrows
 
+            # The view this canvas is displayed in (if any). Used to implement
+            # #find
+            attr_accessor :view
+
             # True if the finalized tasks should not be displayed
             attr_accessor :hide_finalized
 
@@ -493,8 +465,7 @@ module Roby
             attr_predicate :display_plan_bounding_boxes?, true
 
             def initialize(plans)
-                @scene = Qt::GraphicsScene.new
-                super()
+                @scene = CanvasScene.new
 
                 @plans = plans.dup
                 @display_plan_bounding_boxes = false
@@ -509,8 +480,8 @@ module Roby
                 @enabled_relations = Set.new
                 @layout_relations  = Set.new
                 @relation_colors   = {}
-                @relation_pens     = Hash.new(Qt::Pen.new(Qt::Color.new(ARROW_COLOR)))
-                @relation_brushes  = Hash.new(Qt::Brush.new(Qt::Color.new(ARROW_COLOR)))
+                @relation_pens     = Hash.new(Pen.new(Color.new(ARROW_COLOR)))
+                @relation_brushes  = Hash.new(Brush.new(Color.new(ARROW_COLOR)))
                 @current_color     = 0
 
                 @signal_arrows     = []
@@ -527,12 +498,12 @@ module Roby
                     update_relation_color(rel, color)
                 end
 
-                relation_pens[Roby::EventStructure::Signal]    = Qt::Pen.new(Qt::Color.new("black"))
-                relation_brushes[Roby::EventStructure::Signal] = Qt::Brush.new(Qt::Color.new("black"))
-                relation_pens[Roby::EventStructure::Forwarding] = Qt::Pen.new(Qt::Color.new("black"))
-                relation_pens[Roby::EventStructure::Forwarding].style = Qt::DotLine
-                relation_brushes[Roby::EventStructure::Forwarding] = Qt::Brush.new(Qt::Color.new("black"))
-                relation_brushes[Roby::EventStructure::Forwarding].style = Qt::DotLine
+                relation_pens[Roby::EventStructure::Signal]    = Pen.new(Color.new("black"))
+                relation_brushes[Roby::EventStructure::Signal] = Brush.new(Color.new("black"))
+                relation_pens[Roby::EventStructure::Forwarding] = Pen.new(Color.new("black"))
+                relation_pens[Roby::EventStructure::Forwarding].style = :dot
+                relation_brushes[Roby::EventStructure::Forwarding] = Brush.new(Color.new("black"))
+                relation_brushes[Roby::EventStructure::Forwarding].style = :dot
 
                 enable_relation(Roby::TaskStructure::Dependency)
                 enable_relation(Roby::TaskStructure::ExecutionAgent)
@@ -572,7 +543,7 @@ module Roby
             end
 
             def object_of(item)
-                id = item.data(0).to_string
+                id = item.data(0)
                 return unless id
 
                 id = Integer(id)
@@ -584,9 +555,9 @@ module Roby
             end
 
             def relation_of(item)
-                id = item.data(0).to_string
+                id = item.data(0)
                 arrows.each do |(from, to, rel), arrow|
-                    if arrow.data(0).to_string == id
+                    if arrow.data(0) == id
                         return from, to, rel
                     end
                 end
@@ -621,16 +592,14 @@ module Roby
                     end
                 end
 
-                GUI.arrow_set item, self[from], self[to]
+                GTK.arrow_set item, self[from], self[to]
             end
 
             # Centers the view on the set of object found which matches
-            # +regex+.  If +regex+ is nil, ask one to the user
+            # +regex+. If +regex+ is nil, this method does nothing.
             def find(regex = nil)
-                unless regex
-                    regex = Qt::InputDialog.get_text main, "Find objects in relation view", "Object name"
-                    return unless regex && !regex.empty?
-                end
+                return unless regex
+
                 regex = /#{regex.to_str}/i if regex.respond_to?(:to_str)
 
                 # Get the tasks and events matching the string
@@ -651,23 +620,18 @@ module Roby
                 return if objects.empty?
 
                 # Find the graphics items
-                bb = objects.inject(Qt::RectF.new) do |bb, object|
+                bb = objects.inject(RectF.new) do |bb, object|
                     if item = self[object]
                         item.selected = true
-                        bb | item.scene_bounding_rect | item.map_to_scene(item.children_bounding_rect).bounding_rect
+                        bb | item.scene_bounding_rect |
+                            item.map_rect_to_scene(item.children_bounding_rect)
                     else
                         bb
                     end
                 end
                 bb.adjust(-FIND_MARGIN, -FIND_MARGIN, FIND_MARGIN, FIND_MARGIN)
-                ui.graphics.fit_in_view bb, Qt::KeepAspectRatio
-                scale = ui.graphics.matrix.m11
-                if scale > 1
-                    ui.graphics.resetMatrix
-                    ui.graphics.scale 1, 1
-                end
+                view&.fit_in_view(bb)
             end
-            slots "find()"
 
             attr_accessor :keep_signals
 
@@ -740,9 +704,9 @@ module Roby
 
             def update_relation_color(relation, color)
                 relation_colors[relation] = color
-                color = Qt::Color.new(color)
-                pen   = relation_pens[relation]    = Qt::Pen.new(color)
-                brush = relation_brushes[relation] = Qt::Brush.new(color)
+                color = Color.new(color)
+                pen   = relation_pens[relation]    = Pen.new(color)
+                brush = relation_brushes[relation] = Brush.new(color)
                 arrows.each do |(_, _, rel), arrow|
                     if rel == relation
                         arrow.pen = arrow.line.pen = pen
@@ -869,10 +833,10 @@ module Roby
                 unless defined? @@propagation_styles
                     @@propagation_styles = {}
                     @@propagation_styles[true] =
-                        [Qt::Brush.new(Qt::Color.new("black")), Qt::Pen.new, (forward_pen = Qt::Pen.new)]
-                    forward_pen.style = Qt::DotLine
+                        [Brush.new(Color.new("black")), Pen.new, (forward_pen = Pen.new)]
+                    forward_pen.style = :dot
                     @@propagation_styles[false] =
-                        [Qt::Brush.new(Qt::Color.new("black")), Qt::Pen.new, Qt::Pen.new]
+                        [Brush.new(Color.new("black")), Pen.new, Pen.new]
                 end
                 arrow.brush, arrow.pen, arrow.line.pen = @@propagation_styles[flag]
             end
@@ -948,17 +912,24 @@ module Roby
                 object
             end
 
+            # Force the visibility of +object+ in the :explicit display policy
+            def set_visibility(object, flag)
+                if flag
+                    selected_objects << object
+                else
+                    selected_objects.delete(object)
+                end
+                if (item = graphics[object])
+                    item.visible = flag
+                end
+            end
+
             # Update the display with new data that has come from the data
             # stream.
             #
             # It would be too complex at this stage to know if the plan has been
             # updated, so the method always returns true
             def update(time = nil)
-                # Allow time to be a Qt::DateTime object, so that we can make it
-                # a slot
-                if time.kind_of?(Qt::DateTime)
-                    time = Time.at(Float(time.toMSecsSinceEpoch) / 1000)
-                end
                 enabled_relations << Roby::EventStructure::Signal << Roby::EventStructure::Forwarding
 
                 if time
@@ -1102,6 +1073,7 @@ module Roby
                 end
                 last_arrows.clear
 
+                scene.update
                 true
             end
 

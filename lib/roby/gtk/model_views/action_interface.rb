@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Roby
-    module GUI
+    module GTK
         module ModelViews
             # Handler class to display information about an action interface
             class ActionInterface < MetaRuby::GUI::HTML::Collection

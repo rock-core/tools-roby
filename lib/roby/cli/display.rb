@@ -158,30 +158,65 @@ module Roby
                 end
 
                 def with_display
-                    require "Qt"
+                    # The log analysis prints progress messages ("log file is ...",
+                    # "analyzed log file in ..."). Make sure they are flushed
+                    # immediately so that they are visible even if the process
+                    # is interrupted, or if stdout is not a terminal (and thus
+                    # fully buffered by default).
+                    $stdout.sync = true
+
+                    require "gtk4"
                     require "roby/droby/logfile/reader"
                     require "roby/droby/plan_rebuilder"
-                    require "roby/gui/log_display"
+                    require "roby/gtk/application"
+                    require "roby/gtk/log_display"
 
-                    app = Qt::Application.new(ARGV)
+                    # Use a non-unique application: each invocation opens its
+                    # own window. With the default (unique) flags, launching a
+                    # second display while one is already running would be
+                    # forwarded to the existing instance and this process would
+                    # exit immediately without showing anything.
+                    app = Gtk::Application.new("org.rock.roby.display", :non_unique)
+                    Roby::GTK.application = app
 
-                    display = Roby::GUI::LogDisplay.new
-                    if display_mode = options[:display]
-                        if display_mode == "all"
-                            display.create_all_displays
-                        else
-                            display.create_display(display_mode)
+                    display = nil
+                    built = false
+                    # GTK4 requires that windows be added to a Gtk::Application
+                    # only after the 'startup' signal has been emitted. Creating
+                    # them any earlier makes Gtk print a critical warning, the
+                    # windows end up not being owned by the application (so the
+                    # application quits immediately once the main loop starts).
+                    # Building the UI inside the 'activate' handler guarantees
+                    # 'startup' has already happened.
+                    app.signal_connect("activate") do
+                        next if built
+
+                        built = true
+                        display = Roby::GTK::LogDisplay.new
+                        if (display_mode = options[:display])
+                            if display_mode == "all"
+                                display.create_all_displays
+                            else
+                                display.create_display(display_mode)
+                            end
                         end
-                    end
 
-                    if config_path
-                        apply_config(display, config_path)
+                        if config_path
+                            apply_config(display, config_path)
+                        end
+                        begin
+                            yield(app, display)
+                        rescue Interrupt
+                            # The user cancelled the analysis from the progress
+                            # dialog: leave the application cleanly
+                            app.quit
+                            next
+                        end
+                        display.present
                     end
-                    yield(app, display)
-                    display.show
-                    app.exec
+                    app.run
                 ensure
-                    if config_path
+                    if config_path && display
                         save_config(display, config_path)
                     end
                 end

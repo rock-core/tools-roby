@@ -1,29 +1,42 @@
 # frozen_string_literal: true
 
+require "gtk4"
+require "cgi"
+require "roby/gtk/application"
+
 module Roby
-    module GUI
+    module GTK
         # Widget that can be used to display the information about a plan object
         # (either relation or task)
         #
         # The object should be provided to #display to update the view.
         # #activate can then be used to show the widget and make it toplevel
         # (force its visibility).
-        class ObjectInfoView < Qt::ListWidget
-            def initialize(parent = nil)
-                super
-                resize(400, 400)
+        class ObjectInfoView < Gtk::Window
+            # Called with a Time object when the user activates a time field
+            attr_accessor :on_selected_time
 
-                connect(SIGNAL("itemDoubleClicked(QListWidgetItem*)")) do |item|
-                    emit selectedTime(item.data(Qt::UserRole).to_date_time)
+            def initialize(_parent = nil)
+                super()
+                self.application = Roby::GTK.application if Roby::GTK.application
+                set_default_size(400, 400)
+
+                @list = Gtk::ListBox.new
+                @list.set_selection_mode(:single)
+                @rows = []
+                @list.signal_connect("row-activated") do |_listbox, row|
+                    time = row.instance_variable_get(:@roby_time)
+                    on_selected_time&.call(time) if time
                 end
+
+                scrolled = Gtk::ScrolledWindow.new
+                scrolled.set_policy(:automatic, :automatic)
+                scrolled.set_child(@list)
+                set_child(scrolled)
             end
 
-            # Emitted when the user double-clicks a time field in the view (e.g.
-            # an event in a task history)
-            signals "selectedTime(QDateTime)"
-
             # Updates the view to display the information about +obj+
-            def display(obj, plan)
+            def display(obj, plan = nil)
                 sections = []
                 if obj.kind_of?(Array)
                     from, to, rel = obj
@@ -60,31 +73,44 @@ module Roby
                     return false
                 end
 
-                self.windowTitle = "Details for #{obj}"
+                self.title = "Details for #{obj}"
                 clear
                 sections.each do |header, lines|
-                    if header
-                        item = Qt::ListWidgetItem.new(self)
-                        item.text = header
-                        item.background = Qt::Brush.new(Qt::Color.new("#45C1FF"))
-                        font = item.font
-                        font.weight = Qt::Font::Bold
-                        item.font = font
-                    end
+                    add_row(header, header: true) if header
                     lines.each do |txt, time|
-                        item = Qt::ListWidgetItem.new("  #{txt}")
-                        if time
-                            item.setData(Qt::UserRole, Qt::Variant.new(Qt::DateTime.new(time)))
-                        end
-                        addItem(item)
+                        add_row("  #{txt}", time: time)
                     end
                 end
+                true
             end
 
             # Shows the widget and makes it visible (i.e. toplevel)
             def activate
-                show
-                activateWindow
+                present
+            end
+
+            private
+
+            def clear
+                @rows.each { |row| @list.remove(row) }
+                @rows.clear
+            end
+
+            def add_row(text, header: false, time: nil)
+                label = Gtk::Label.new
+                label.set_xalign(0.0)
+                label.set_halign(:start)
+                if header
+                    label.set_markup("<b>#{CGI.escapeHTML(text.to_s)}</b>")
+                else
+                    label.text = text.to_s
+                end
+                row = Gtk::ListBoxRow.new
+                row.set_child(label)
+                row.instance_variable_set(:@roby_time, time)
+                @list.append(row)
+                @rows << row
+                row
             end
         end
     end

@@ -1,11 +1,12 @@
 # frozen_string_literal: true
 
-require "roby/gui/dot_id"
+require "roby/gtk/dot_id"
+require "roby/gtk/geometry"
 require "tempfile"
 require "fileutils"
 
 module Roby
-    module GUI
+    module GTK
         module GraphvizPlan
             attr_accessor :layout_level
 
@@ -146,8 +147,8 @@ module Roby
 
                 graphics = display.graphics[self]
                 bounding_rect = graphics.bounding_rect
-                if graphics.respond_to?(:text)
-                    bounding_rect |= graphics.text.bounding_rect
+                if (text = graphics.text)
+                    bounding_rect |= text.bounding_rect
                 end
 
                 label = dot_label(display).split("\n").join('\n')
@@ -232,7 +233,7 @@ module Roby
                     ev.apply_layout(bounding_rects, positions, display)
                 end
                 # And recalculate the bounding box
-                bounding_rect = Qt::RectF.new
+                bounding_rect = RectF.new
                 each_event.map do |ev|
                     next unless display.displayed?(ev)
 
@@ -243,7 +244,7 @@ module Roby
                 raise "no graphics for #{self}" unless (graphics_item = display[self])
 
                 if bounding_rect.null? # no events, we need to take the bounding box from the fake task node
-                    bounding_rect = Qt::RectF.new(
+                    bounding_rect = RectF.new(
                         task.x - DEFAULT_TASK_WIDTH / 2,
                         task.y - DEFAULT_TASK_HEIGHT / 2, DEFAULT_TASK_WIDTH, DEFAULT_TASK_HEIGHT)
                 else
@@ -251,7 +252,7 @@ module Roby
                 end
                 graphics_item.rect = bounding_rect
 
-                text_pos = Qt::PointF.new(
+                text_pos = PointF.new(
                     bounding_rect.x + bounding_rect.width / 2 - graphics_item.text.bounding_rect.width / 2,
                     bounding_rect.y + bounding_rect.height)
                 graphics_item.text.pos = text_pos
@@ -302,7 +303,7 @@ module Roby
 
                     case full_line
                     when /(\w+).*\[.*pos="(#{FLOAT_VALUE}),(#{FLOAT_VALUE})"/
-                        object_pos[$1] = Qt::PointF.new(Float($2) * scale_x, Float($3) * scale_y)
+                        object_pos[$1] = PointF.new(Float($2) * scale_x, Float($3) * scale_y)
                     when /subgraph cluster_(\w+)/
                         current_graph_id = $1
                     when /bb="(#{FLOAT_VALUE}),(#{FLOAT_VALUE}),(#{FLOAT_VALUE}),(#{FLOAT_VALUE})"/
@@ -312,7 +313,7 @@ module Roby
                         bb[1] *= scale_x
                         bb[3] *= scale_x
                         bounding_rects[current_graph_id] =
-                            Qt::RectF.new(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1])
+                            RectF.new(bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1])
                     end
                     full_line = String.new
                 end
@@ -399,15 +400,15 @@ module Roby
                 all_tasks.each do |t|
                     next unless display.displayed?(t)
 
-                    bb = Qt::RectF.new
+                    bb = RectF.new
                     if p = positions[t.dot_id]
-                        bb |= Qt::RectF.new(p, p)
+                        bb |= RectF.new(p, p)
                     end
                     t.each_event do |ev|
                         next unless display.displayed?(ev)
 
                         p = positions[ev.dot_id]
-                        bb |= Qt::RectF.new(p, p)
+                        bb |= RectF.new(p, p)
                     end
                     t.each_event do |ev| # rubocop:disable Style/CombinableLoops
                         next unless display.displayed?(ev)
@@ -415,7 +416,7 @@ module Roby
                         event_positions[ev.dot_id] = positions[ev.dot_id] - bb.topLeft
                     end
                     graphics = display.graphics[t]
-                    graphics.rect = Qt::RectF.new(0, 0, bb.width, bb.height)
+                    graphics.rect = RectF.new(0, 0, bb.width, bb.height)
                 end
 
                 @bounding_rects, @object_pos = run_dot(scale_x: 1.0 / 50, scale_y: 1.0 / 15) do

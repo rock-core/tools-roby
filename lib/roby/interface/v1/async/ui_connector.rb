@@ -122,7 +122,10 @@ module Roby
                     end
 
                     def connect(*args, &block)
-                        if args.first.kind_of?(Qt::Widget)
+                        first = args.first
+                        is_qt_widget = defined?(Qt::Widget) && first.kind_of?(Qt::Widget)
+                        is_gtk_widget = defined?(Gtk::Widget) && first.kind_of?(Gtk::Widget)
+                        if is_qt_widget || is_gtk_widget
                             # Signature from a widget's signal to Syskit
                             widget = args.shift
                             signal = args.shift
@@ -131,8 +134,14 @@ module Roby
                             if widget.respond_to?(:to_widget)
                                 widget = widget.to_widget
                             end
-                            widget.connect(signal) do |*args|
-                                action.run(*args)
+                            if is_gtk_widget
+                                widget.signal_connect(signal) do |*sig_args|
+                                    action.run(*sig_args)
+                                end
+                            else
+                                widget.connect(signal) do |*sig_args|
+                                    action.run(*sig_args)
+                                end
                             end
                         else
                             # Signature from syskit to a block

@@ -1,14 +1,18 @@
 # frozen_string_literal: true
 
-require "Qt4"
-require "roby/gui/qt4_toMSecsSinceEpoch"
+require "set"
+require "cairo"
+require "gtk4"
 require "utilrb/module/attr_predicate"
-require "roby/gui/styles"
-require "roby/gui/object_info_view"
-require "roby/gui/task_state_at"
+require "roby/gtk/application"
+require "roby/gtk/geometry"
+require "roby/gtk/text_metrics"
+require "roby/gtk/styles"
+require "roby/gtk/object_info_view"
+require "roby/gtk/task_state_at"
 
 module Roby
-    module GUI
+    module GTK
         # Widget to display tasks on a chronicle (i.e. timelines)
         #
         # Use {ChronicleView} when using a {PlanRebuilderWidget}
@@ -16,16 +20,23 @@ module Roby
         # The following interactions are available:
         #
         #   * CTRL + wheel: change time scale
-        #   * ALT + wheel: horizontal scroll
         #   * wheel: vertical scroll
         #   * double-click: task info view
-        #
-        class ChronicleWidget < Qt::AbstractScrollArea
+        class ChronicleWidget < Gtk::Grid
+            # Font size, in points, used to render the chronicle
+            FONT_SIZE = 12
+
+            # Number of task lines to scroll per mouse wheel notch
+            WHEEL_SCROLL_LINES = 3
+            # Number of pixels to scroll per mouse wheel notch when scrolling
+            # horizontally in time
+            WHEEL_SCROLL_PIXELS = 50
+
             # Whether the widget gets live data in real time
             attr_predicate :live?
             def live=(flag)
                 @live = flag
-                self.track_current_time = live? && (value == horizontal_scroll_bar.maximum)
+                self.track_current_time = live? && at_end?
             end
             # Whether the widget is currently tracking {#current_time}
             attr_predicate :track_current_time?, true
@@ -34,6 +45,9 @@ module Roby
             # Internal representation of the desired time scale. Don't use it
             # directly, but use #time_to_pixel or #pixel_to_time
             attr_reader :time_scale
+
+            # Called with a Time when the user selects a time field
+            attr_accessor :on_selected_time
 
             # Change the time scale and update the view
             def time_scale=(new_value)
@@ -55,17 +69,12 @@ module Roby
                 update_scroll_ranges
                 invalidate_layout_cache
                 invalidate_current_tasks
-                update
+                queue_draw
             end
 
             # Scale factor to convert seconds to pixels
-            #
-            #   pixels = time_to_pixel * time
             attr_reader :time_to_pixel
-
-            # Scale factor to convert seconds to pixels
-            #
-            #   pixel = time_to_pixel * time
+            # Scale factor to convert pixels to seconds
             attr_reader :pixel_to_time
 
             # How many pixels should there be between the 'now' line and the
@@ -84,43 +93,23 @@ module Roby
             attr_accessor :task_height
             # The separation, in pixels, between tasks
             attr_accessor :task_separation
-            # The index of the task that is currently at the top of the view. It
-            # is an index in #current_tasks
+            # The index of the task that is currently at the top of the view
             attr_accessor :start_line
             # All known tasks
-            #
-            # @see add_tasks_info remove_tasks
             attr_accessor :all_tasks
             # Job information about all known tasks
-            #
-            # @see add_tasks_info remove_tasks
             attr_accessor :all_job_info
             # Scheduler information
-            #
-            # @return [Schedulers::State]
             attr_reader :scheduler_state
-            # The task layout as computed in the last call to #paintEvent
+            # The task layout as computed in the last call to #paint
             attr_reader :task_layout
-            # The set of tasks that should currently be managed by the view.
-            #
-            # It is updated in #update(), i.e. when the view gets something to
-            # display
+            # The set of tasks that should currently be managed by the view
             attr_reader :current_tasks
-            # An ordered set of [y, task], where +y+ is the position in Y of the
-            # bottom of a task line and +task+ the corresponding task object
-            #
-            # It is updated on display
+            # An ordered set of [y, task]
             attr_reader :position_to_task
-            # The current sorting mode. Can be :start_time or :last_event.
-            # Defaults to :start_time
-            #
-            # In :start mode, the tasks are sorted by the time at which they
-            # started. In :last_event, by the time of the last event emitted
-            # before the current displayed time: it shows the last active tasks
-            # first)
+            # The current sorting mode
             attr_reader :sort_mode
 
-            # See #sort_mode
             def sort_mode=(mode)
                 unless %i[start_time last_event].include?(mode)
                     raise ArgumentError, "sort_mode can either be :start_time or :last_event, got #{mode}"
@@ -129,46 +118,17 @@ module Roby
                 @sort_mode = mode
             end
 
-            # Whether the order defined by {#sort_mode} should be inverted
             def reverse_sort?
                 !!@reverse_sort
             end
-
-            # Whether the order defined by {#sort_mode} should be inverted
             attr_writer :reverse_sort
-            # High-level filter on the list of shown tasks. Can either be :all,
-            # :running, :current. Defaults to :all
-            #
-            # In :all mode, all tasks that are included in a plan in a certain
-            # point in time are displayed.
-            #
-            # In :running mode, only the tasks that are running within the
-            # display time window are shown.
-            #
-            # In :current mode, only the tasks that have emitted events within
-            # the display time window are shown
-            #
-            # In :in_range mode, only the tasks that would display something
-            # within the display time window are shown
-            attr_reader :show_mode
 
-            # Per-task visual layout information
-            #
-            # @return [Hash<Task,TaskLayout>]
-            attr_reader :layout_cache
+            attr_reader :show_mode, :layout_cache, :messages_per_task, :filter, :filter_out, :horizontal_adjustment, :vertical_adjustment, :displayed_time_range
 
-            # Per-task messages to be displayed
-            attr_reader :messages_per_task
-
-            # @api private
-            #
-            # Clears {#layout_cache} because parameters changed that require to
-            # recompute the task layouts
             def invalidate_layout_cache
                 layout_cache.clear
             end
 
-            # See #show_mode
             def show_mode=(mode)
                 unless %i[all running current in_range].include?(mode)
                     raise ArgumentError, "show_mode can be :all, :running, :in_range or :current, got #{mode}"
@@ -181,47 +141,28 @@ module Roby
             #   shown
             attr_predicate :restrict_to_jobs?
 
-            # Sets whether only the toplevel job tasks should be shown
             def restrict_to_jobs=(set)
                 @restrict_to_jobs = set
                 setDisplayTime
-                update
+                queue_draw
             end
 
-            # Inclusion filter on task names
-            #
-            # If it contains a regular expression, only the task names that
-            # match the expression will be displayed
-            attr_reader :filter
-
-            # Sets the filter regular expression. See #filter
             def filter=(value)
                 @filter = value
                 setDisplayTime
-                update
+                queue_draw
             end
 
-            # Exclusion filter on task names
-            #
-            # If it contains a regular expression, the task names that match the
-            # expression will not be displayed
-            attr_reader :filter_out
-
-            # Sets the filter_out regular expression. See #filter_out
             def filter_out=(value)
                 @filter_out = value
                 setDisplayTime
-                update
+                queue_draw
             end
 
-            # Display the events "in the future", or stop at the current time.
-            # When enabled, a log replay display will look like a live display
-            # (use to generate videos for instance)
             attr_predicate :show_future_events?, true
 
-            def initialize(parent = nil)
-                super(parent)
-
+            def initialize
+                super()
                 @layout_cache = {}
                 @messages_per_task = Hash.new { |h, k| h[k] = [] }
                 @current_tasks = []
@@ -235,6 +176,7 @@ module Roby
                 @all_job_info = {}
                 @scheduler_state = Schedulers::State.new
                 @task_layout = []
+                @paint_layouts = []
                 @sort_mode = :start_time
                 @reverse_sort = false
                 @show_mode = :all
@@ -242,72 +184,20 @@ module Roby
                 @live = true
                 @track_current_time = true
                 @horizontal_scroll_bar_down = false
-                @display_point = viewport.size.width - live_update_margin
+                @viewport_width = 500
+                @viewport_height = 300
+                @display_point = @viewport_width - @live_update_margin
 
-                viewport = Qt::Widget.new
-                pal = Qt::Palette.new(viewport.palette)
-                pal.setColor(Qt::Palette::Background, Qt::Color.new("white"))
-                viewport.setAutoFillBackground(true)
-                viewport.setPalette(pal)
-                self.viewport = viewport
-
-                horizontal_scroll_bar.connect(SIGNAL("sliderMoved(int)")) do
-                    value = horizontal_scroll_bar.value
-                    self.track_current_time = live? && (value == horizontal_scroll_bar.maximum)
-                    time = base_time + Float(value) * pixel_to_time
-                    update_display_time(time)
-                    emit timeChanged(time - base_time)
-                end
-                horizontal_scroll_bar.connect(SIGNAL("sliderPressed()")) do
-                    self.horizontal_scroll_bar_down = true
-                end
-                horizontal_scroll_bar.connect(SIGNAL("sliderReleased()")) do
-                    self.track_current_time = live? && (horizontal_scroll_bar.value == horizontal_scroll_bar.maximum)
-                    self.horizontal_scroll_bar_down = false
-                    update_scroll_ranges
-                end
-                vertical_scroll_bar.connect(SIGNAL("valueChanged(int)")) do
-                    value = vertical_scroll_bar.value
-                    if value < current_tasks.size
-                        self.start_line = value
-                        update
-                    end
-                end
+                build_ui
             end
 
-            # Signal emitted when the currently displayed time changed. The time
-            # is provided as an offset since base_time
-            signals "void timeChanged(float)"
-
-            # Event handler for wheel event
-            def wheelEvent(event)
-                if event.modifiers != Qt::ControlModifier
-                    # Don't let the user scroll with the mouse if vertical
-                    # scrolling is off
-                    if vertical_scroll_bar_policy == Qt::ScrollBarAlwaysOff
-                        event.ignore
-                        return
-                    else
-                        return super
-                    end
-                end
-
-                # See documentation of wheelEvent
-                degrees = event.delta / 8.0
-                num_steps = degrees / 15
-
-                old = self.time_scale
-                new = old + num_steps
-                if new == 0
-                    if old > 0
-                        self.time_scale = -1
-                    else
-                        self.time_scale = 1
-                    end
-                else
-                    self.time_scale = new
-                end
-                event.accept
+            # In GTK4, queueing a draw on a container does not re-run its
+            # child's draw function (the child's render node stays cached).
+            # Forward to the drawing area, otherwise state changes (scrolling,
+            # zooming, filtering, ...) update the widget but never repaint it.
+            def queue_draw
+                @drawing_area&.queue_draw
+                super
             end
 
             def clear_tasks_info
@@ -338,10 +228,6 @@ module Roby
             end
 
             # Add information to the chronicle for the next display update
-            #
-            # @param [Array<Roby::Task>] tasks the set of tasks to display
-            # @param [Hash<Roby::Task,Roby::Task>] job_info from a placeholder
-            #   task and the job task it represents
             def add_tasks_info(tasks, job_info)
                 tasks.each do |t|
                     if base_time && t.addition_time < base_time
@@ -364,35 +250,24 @@ module Roby
                 update_current_tasks
 
                 display_start, display_end = displayed_time_range
-                fm = Qt::FontMetrics.new(font)
+                fm = CanvasFontMetrics.new(FONT_SIZE)
                 height = current_tasks.inject(0) do |h, t|
                     h + lay_out_task(fm, t).height(display_start, display_end)
                 end
                 height + current_tasks.size * task_separation + timeline_height
             end
 
-            # @api private
-            #
-            # Updates the start and current time
             def update_time_range(start_time, current_time)
-                if start_time
-                    update_base_time(start_time)
-                end
-                if current_time
-                    update_current_time(current_time)
-                end
+                update_base_time(start_time) if start_time
+                update_current_time(current_time) if current_time
             end
 
-            # @api private
-            # Update the time at the start of the chronicle
             def update_base_time(time)
                 @base_time = time
                 invalidate_current_tasks
                 invalidate_layout_cache
             end
 
-            # @api private
-            # Update the time at the end of the chronicle
             def update_current_time(time)
                 @current_time = time
                 unless base_time
@@ -406,29 +281,29 @@ module Roby
                 end
             end
 
-            # @api private
-            # Update the currently displayed time
             def update_display_time(time)
                 @display_time = time
                 unless base_time
                     update_base_time(time)
                 end
 
-                _, end_time = displayed_time_range
                 update_display_point
 
                 unless horizontal_scroll_bar_down?
                     update_scroll_ranges
-                    horizontal_scroll_bar.value = time_to_pixel * (display_time - base_time)
+                    sync_scroll do
+                        horizontal_adjustment.value = time_to_pixel * (display_time - base_time)
+                    end
                 end
 
                 invalidate_current_tasks
+                queue_draw
             end
 
             def update_display_point
-                display_point = viewport.size.width - live_update_margin -
+                display_point = @viewport_width - live_update_margin -
                                 (current_time - display_time) * time_to_pixel
-                display_point_min = viewport.size.width / 2
+                display_point_min = @viewport_width / 2
                 if display_point < display_point_min
                     display_point = display_point_min
                 end
@@ -437,32 +312,15 @@ module Roby
                 invalidate_current_tasks
             end
 
-            def resizeEvent(event)
-                if track_current_time?
-                    @display_point = event.size.width - live_update_margin
-                elsif display_time && current_time
-                    update_display_point
-                end
-                update_displayed_time_range
-                invalidate_current_tasks
-                event.accept
-            end
-
             def update_displayed_time_range
-                if display_time
-                    display_point = self.display_point
-                    window_width  = viewport.size.width
-                    start_time = display_time - display_point * pixel_to_time
-                    end_time   = start_time + window_width * pixel_to_time
-                    @displayed_time_range = [start_time, end_time]
-                end
-            end
+                return unless display_time
 
-            # The range, in absolute time, currently visible in the view
-            #
-            # @return [(Time,Time),nil] either said range, or nil if nothing has
-            #   ever been displayed so far
-            attr_reader :displayed_time_range
+                display_point = self.display_point
+                window_width  = @viewport_width
+                start_time = display_time - display_point * pixel_to_time
+                end_time   = start_time + window_width * pixel_to_time
+                @displayed_time_range = [start_time, end_time]
+            end
 
             def invalidate_current_tasks
                 @current_tasks_dirty = true
@@ -539,23 +397,17 @@ module Roby
                 end
 
                 @current_tasks_dirty = false
-                if show_mode == :in_range
-                    @current_tasks = tasks_in_range
-                else
-                    @current_tasks = tasks_in_range + tasks_outside_range
-                end
-                vertical_scroll_bar.setRange(0, current_tasks.size)
+                @current_tasks =
+                    if show_mode == :in_range
+                        tasks_in_range
+                    else
+                        tasks_in_range + tasks_outside_range
+                    end
+                update_vertical_range
             end
 
             def massage_slot_time_argument(time, default)
-                # Convert from QDateTime to allow update() to be a slot
-                if time.kind_of?(Qt::DateTime)
-                    Time.at(Float(time.toMSecsSinceEpoch) / 1000)
-                elsif !time
-                    default
-                else
-                    time
-                end
+                time || default
             end
 
             def setDisplayTime(time = nil)
@@ -565,9 +417,8 @@ module Roby
                 update_base_time(time) unless base_time
                 update_current_time(time) unless current_time
                 update_display_time(time)
-                update
+                queue_draw
             end
-            slots "setDisplayTime(QDateTime)"
 
             def setCurrentTime(time = nil)
                 time = massage_slot_time_argument(time, current_time)
@@ -575,42 +426,39 @@ module Roby
 
                 update_base_time(time) unless base_time
                 update_current_time(time)
-                update
+                queue_draw
             end
-            slots "setCurrentTime(QDateTime)"
 
             SCALES = [1, 2, 5, 10, 20, 30, 60, 90, 120, 300, 600, 1200, 1800, 3600].freeze
-            def paint_timeline(painter, fm)
+
+            def paint_timeline(cr, fm)
                 text_height = fm.height
-                window_size = viewport.size
 
                 # Display the current cycle time
                 central_label = Roby.format_time(display_time)
                 central_label_width = fm.width(central_label)
                 central_time_max = display_point + central_label_width / 2
-                if central_time_max + 3 > window_size.width
-                    central_time_max = window_size.width - 3
+                if central_time_max + 3 > @viewport_width
+                    central_time_max = @viewport_width - 3
                 end
                 central_time_min = central_time_max - central_label_width
                 if central_time_min < 3
                     central_time_min = 3
                     central_time_max = central_time_min + central_label_width
                 end
-                painter.pen = TIMELINE_GRAY_PEN
-                painter.drawText(central_time_min, text_height, central_label)
-                painter.drawRect(central_time_min - 2, 0, central_label_width + 4, text_height + 2)
+                pen = Pen.new(Color.new("gray"))
+                draw_text(cr, central_time_min, text_height, central_label, pen)
+                draw_rectangle_outline(cr, central_time_min - 2, 0,
+                                       central_label_width + 4, text_height + 2, pen)
 
-                # First, decide on the scale. We compute a "normal" text width
-                # for the time labels, and check what would be a round time-step
+                # First, decide on the scale
                 min_step_size = pixel_to_time * 1.5 * central_label_width
                 step_size = SCALES.find do |scale|
                     scale > min_step_size
                 end
                 step_size ||= SCALES.last
-                # Now display the timeline itself. If a normal ruler collides
-                # with the current time, just ignore it
                 start_time, end_time = displayed_time_range
-                painter.pen = TIMELINE_BLACK_PEN
+                black_pen = Pen.new(Color.new("black"))
                 ruler_base_time = (start_time.to_f / step_size).floor * step_size
                 ruler_base_x    = (ruler_base_time - start_time.to_f) * time_to_pixel
                 step_count = ((end_time.to_f - ruler_base_time) / step_size).ceil
@@ -622,15 +470,17 @@ module Roby
                     min_x = pos - time_as_text_width / 2
                     max_x = pos + time_as_text_width / 2
                     if central_time_min > max_x || central_time_max < min_x
-                        painter.drawText(min_x, text_height, time_as_text)
+                        draw_text(cr, min_x, text_height, time_as_text, black_pen)
                     end
-                    painter.drawLine(pos, text_height + fm.descent, pos, text_height + fm.descent + TIMELINE_RULER_LINE_LENGTH)
+                    draw_line(cr, pos, text_height + fm.descent,
+                              pos, text_height + fm.descent + TIMELINE_RULER_LINE_LENGTH,
+                              black_pen)
                 end
             end
 
             class TaskLayout
                 attr_reader :base_time, :time_to_pixel, :fm, :task, :state, :add_point, :start_point, :end_point, :finalization_point, :event_height, :event_max_x, :events, :base_height
-                attr_accessor :messages, :title
+                attr_accessor :messages, :title, :top_y, :painted_height
 
                 def initialize(task, base_time, time_to_pixel, fm)
                     @task = task
@@ -662,21 +512,19 @@ module Roby
                     if !last_event
                         @state = :pending
                     else
-                        @state = GUI.task_state_at(task, last_event.time)
+                        @state = GTK.task_state_at(task, last_event.time)
                         @time_last_event = last_event.time
-                        if state != :running
-                            end_time = last_event.time
-                        end
+                        end_time = last_event.time unless state != :running
                     end
 
-                    if start_time = task.start_time
+                    if (start_time = task.start_time)
                         @time_first_event = start_time
                         @start_point = time_to_pixel * (start_time - base_time)
                     end
                     if end_time
                         @end_point = time_to_pixel * (end_time - base_time)
                     end
-                    if finalization_time = task.finalization_time
+                    if (finalization_time = task.finalization_time)
                         @finalization_point = time_to_pixel * (finalization_time - base_time)
                     end
 
@@ -725,7 +573,7 @@ module Roby
                 end
 
                 def height(display_start_time, display_end_time)
-                    if events = events_in_range(display_start_time, display_end_time)
+                    if (events = events_in_range(display_start_time, display_end_time))
                         max_event_y = events.max_by { |_, _, y, _| y }
                         max_event_y = max_event_y[2]
                     end
@@ -740,17 +588,18 @@ module Roby
                 layout
             end
 
-            def paint_tasks(painter, fm, layout, top_y)
+            def paint_tasks(cr, fm, top_y)
                 current_point  = Integer((current_time - base_time) * time_to_pixel)
                 display_offset = Integer(display_point - (display_time - base_time) * time_to_pixel)
                 display_start_time, display_end_time = displayed_time_range
-                view_height = viewport.size.height
+                view_height = @viewport_height
 
                 text_height = fm.height
                 text_ascent = fm.ascent
                 text_descent = fm.descent
 
                 update_current_tasks
+                @paint_layouts = []
                 current_tasks[start_line..-1]&.each do |task|
                     break if top_y > view_height
 
@@ -762,7 +611,7 @@ module Roby
                     event_height = task_layout.event_height
 
                     task_line_height = event_height
-                    if events = task_layout.events_in_range(display_start_time, display_end_time)
+                    if (events = task_layout.events_in_range(display_start_time, display_end_time))
                         task_line_height += events.max_by { |_, _, y, _| y }[2]
                     end
                     if task_height > task_line_height
@@ -771,26 +620,18 @@ module Roby
 
                     # Paint the pending stage, i.e. before the task started
                     top_task_line = top_y
-                    painter.brush = TASK_BRUSHES[:pending]
-                    painter.pen   = TASK_PENS[:pending]
-                    painter.drawRect(
-                        add_point + display_offset, top_task_line,
-                        (start_point || finalization_point || current_point) - add_point, task_line_height)
+                    draw_rectangle(cr, add_point + display_offset, top_task_line,
+                                   (start_point || finalization_point || current_point) - add_point,
+                                   task_line_height, TASK_BRUSHES[:pending], TASK_PENS[:pending])
 
                     if start_point
-                        painter.brush = TASK_BRUSHES[:running]
-                        painter.pen   = TASK_PENS[:running]
-                        painter.drawRect(
-                            start_point + display_offset, top_task_line,
-                            (end_point || current_point) - start_point, task_line_height)
+                        draw_rectangle(cr, start_point + display_offset, top_task_line,
+                                       (end_point || current_point) - start_point,
+                                       task_line_height, TASK_BRUSHES[:running], TASK_PENS[:running])
 
                         if state && state != :running
-                            # Final state is shown by "eating" a few pixels at the task
-                            painter.brush = TASK_BRUSHES[state]
-                            painter.pen   = TASK_PENS[state]
-                            painter.drawRect(
-                                end_point - 2 + display_offset, top_task_line,
-                                4, task_height)
+                            draw_rectangle(cr, (end_point || current_point) - 2 + display_offset, top_task_line,
+                                           4, task_height, TASK_BRUSHES[state], TASK_PENS[state])
                         end
                     end
 
@@ -799,57 +640,48 @@ module Roby
                     events&.each do |_, x, y, text|
                         x += display_offset
                         y += event_baseline
-                        painter.brush, painter.pen = EVENT_STYLES[EVENT_CONTROLABLE | EVENT_EMITTED]
-                        painter.drawEllipse(Qt::Point.new(x, y),
-                                            EVENT_CIRCLE_RADIUS, EVENT_CIRCLE_RADIUS)
-                        painter.pen = EVENT_NAME_PEN
-                        painter.drawText(Qt::Point.new(x + 2 * EVENT_CIRCLE_RADIUS, y), text)
+                        brush, pen = EVENT_STYLES[EVENT_CONTROLABLE | EVENT_EMITTED]
+                        draw_ellipse(cr, x, y, EVENT_CIRCLE_RADIUS, brush, pen)
+                        draw_text(cr, x + 2 * EVENT_CIRCLE_RADIUS, y, text, EVENT_NAME_PEN)
                     end
 
                     # Add the title
-                    painter.pen = TASK_NAME_PEN
                     title_baseline = top_task_line + task_line_height + text_ascent
                     task_layout.title ||= task_timeline_title(task)
-                    painter.drawText(Qt::Point.new(0, title_baseline), task_layout.title)
+                    draw_text(cr, 0, title_baseline, task_layout.title, TASK_NAME_PEN)
 
                     # And finally display associated messages
                     messages_baseline = title_baseline + text_height
-                    painter.pen = TASK_MESSAGE_PEN
                     task_layout.messages.each do |msg|
                         messages_baseline += text_height
-                        painter.drawText(Qt::Point.new(TASK_MESSAGE_MARGIN, messages_baseline), msg)
+                        draw_text(cr, TASK_MESSAGE_MARGIN, messages_baseline, msg, TASK_MESSAGE_PEN)
                     end
+
+                    task_layout.top_y = top_task_line
+                    task_layout.painted_height = messages_baseline + text_descent - top_task_line
+                    @paint_layouts << task_layout
 
                     top_y = messages_baseline + text_descent
                 end
+                @task_layout = @paint_layouts
             end
 
-            TIMELINE_GRAY_PEN = Qt::Pen.new(Qt::Color.new("gray"))
-            TIMELINE_BLACK_PEN = Qt::Pen.new(Qt::Color.new("black"))
-
             def timeline_height
-                fm = Qt::FontMetrics.new(font)
+                fm = CanvasFontMetrics.new(FONT_SIZE)
                 fm.height + fm.descent + TIMELINE_RULER_LINE_LENGTH
             end
 
-            def paintEvent(event)
+            def paint(cr)
                 return unless display_time
 
-                painter = Qt::Painter.new(viewport)
-                font = painter.font
-                font.point_size = 8
-                painter.font = font
-
-                fm = Qt::FontMetrics.new(font)
+                fm = CanvasFontMetrics.new(FONT_SIZE)
                 update_current_tasks
-                paint_timeline(painter, fm)
-                paint_tasks(painter, fm, task_layout, timeline_height)
+                paint_timeline(cr, fm)
+                paint_tasks(cr, fm, timeline_height)
 
                 # Draw the "zero" line
-                painter.pen = TIMELINE_GRAY_PEN
-                painter.drawLine(display_point, fm.height + 2, display_point, size.height)
-            ensure
-                painter&.end
+                draw_line(cr, display_point, fm.height + 2,
+                          display_point, @viewport_height, Pen.new(Color.new("gray")))
             end
 
             def task_timeline_title(task)
@@ -876,36 +708,222 @@ module Roby
                 all_job_info.clear
             end
 
-            def mouseDoubleClickEvent(event)
-                click_y = event.pos.y
-                layout = task_layout.find { |layout| layout.top_y < click_y && layout.top_y + layout.height > click_y }
-                if layout
-                    unless @info_view
-                        @info_view = ObjectInfoView.new
-                        Qt::Object.connect(@info_view, SIGNAL("selectedTime(QDateTime)"),
-                                           self, SIGNAL("selectedTime(QDateTime)"))
-                    end
-
-                    if @info_view.display(layout.task)
-                        @info_view.activate
-                    end
-                end
-                event.accept
-            end
-
-            signals "selectedTime(QDateTime)"
-
             def update_scroll_ranges
-                vertical_scroll_bar.setRange(0, current_tasks.size - 1)
+                update_vertical_range
                 line_max = current_tasks.empty? ? 0 : current_tasks.size - 1
                 @start_line = [line_max, @start_line].compact.min
                 return if horizontal_scroll_bar_down?
 
                 if base_time && current_time && display_time
-                    horizontal_scroll_bar.value = time_to_pixel * (display_time - base_time)
-                    horizontal_scroll_bar.setRange(0, time_to_pixel * (current_time - base_time))
-                    horizontal_scroll_bar.setPageStep(size.width / 4)
+                    sync_scroll do
+                        upper = [time_to_pixel * (current_time - base_time), 0].max
+                        horizontal_adjustment.upper = upper
+                        horizontal_adjustment.page_size = @viewport_width / 4.0
+                        horizontal_adjustment.value = time_to_pixel * (display_time - base_time)
+                    end
                 end
+            end
+
+            private
+
+            def at_end?
+                maximum = horizontal_adjustment.upper - horizontal_adjustment.page_size
+                horizontal_adjustment.value >= maximum - 1
+            end
+
+            def sync_scroll
+                @syncing_scroll = true
+                yield
+            ensure
+                @syncing_scroll = false
+            end
+
+            def build_ui
+                @drawing_area = Gtk::DrawingArea.new
+                @drawing_area.set_hexpand(true)
+                @drawing_area.set_vexpand(true)
+                @drawing_area.set_size_request(500, 280)
+                @drawing_area.set_draw_func { |_area, cr| paint(cr) }
+                @drawing_area.signal_connect("resize") do |_widget, width, height|
+                    @viewport_width = width
+                    @viewport_height = height
+                    if track_current_time?
+                        @display_point = width - live_update_margin
+                    elsif display_time && current_time
+                        update_display_point
+                    end
+                    update_displayed_time_range
+                    invalidate_current_tasks
+                end
+                setup_mouse_handlers
+
+                @horizontal_adjustment = Gtk::Adjustment.new(0, 0, 0, 1, 10, 0)
+                @vertical_adjustment = Gtk::Adjustment.new(0, 0, 0, 1, 1, 0)
+
+                @horizontal_scroll_bar =
+                    Gtk::Scrollbar.new(:horizontal, @horizontal_adjustment)
+                @vertical_scroll_bar =
+                    Gtk::Scrollbar.new(:vertical, @vertical_adjustment)
+
+                attach(@drawing_area, 0, 0, 1, 1)
+                attach(@vertical_scroll_bar, 1, 0, 1, 1)
+                attach(@horizontal_scroll_bar, 0, 1, 1, 1)
+                set_hexpand(true)
+                set_vexpand(true)
+
+                @horizontal_adjustment.signal_connect("value-changed") do |adj|
+                    next if @syncing_scroll
+
+                    value = adj.value
+                    self.track_current_time = live? && at_end?
+                    if base_time
+                        time = base_time + Float(value) * pixel_to_time
+                        update_display_time(time)
+                    end
+                end
+                @vertical_adjustment.signal_connect("value-changed") do |adj|
+                    next if @syncing_scroll
+
+                    value = adj.value.to_i
+                    if value < current_tasks.size
+                        self.start_line = value
+                        queue_draw
+                    end
+                end
+
+                setup_scroll_zoom
+            end
+
+            def setup_scroll_zoom
+                scroll = Gtk::EventControllerScroll.new(:both_axes)
+                scroll.signal_connect("scroll") do |controller, delta_x, delta_y|
+                    event = controller.current_event
+                    mods = event&.modifier_state
+                    if mods && (mods & Gdk::ModifierType::CONTROL_MASK) != 0
+                        handle_zoom_scroll(delta_y)
+                    elsif (mods && (mods & Gdk::ModifierType::SHIFT_MASK) != 0) ||
+                          (delta_y == 0 && delta_x != 0)
+                        delta = delta_y != 0 ? delta_y : delta_x
+                        @horizontal_adjustment.value +=
+                            delta * WHEEL_SCROLL_PIXELS
+                    else
+                        @vertical_adjustment.value += delta_y * WHEEL_SCROLL_LINES
+                    end
+                    true
+                end
+                @drawing_area.add_controller(scroll)
+            end
+
+            # Change the time scale following a CTRL+wheel event
+            def handle_zoom_scroll(delta_y)
+                old = self.time_scale
+                new = old - delta_y
+                self.time_scale =
+                    if new == 0
+                        old > 0 ? -1 : 1
+                    else
+                        new
+                    end
+            end
+
+            def setup_mouse_handlers
+                click = Gtk::GestureClick.new
+                click.set_button(1)
+                click.signal_connect("pressed") do |_gesture, n_press, _x, y|
+                    handle_double_click(y) if n_press == 2
+                end
+                @drawing_area.add_controller(click)
+            end
+
+            def handle_double_click(click_y)
+                layout = @paint_layouts.find do |l|
+                    l.top_y && click_y >= l.top_y &&
+                        click_y <= (l.top_y + l.painted_height)
+                end
+                return unless layout
+
+                @info_view ||= ObjectInfoView.new
+                @info_view.on_selected_time = ->(time) { on_selected_time&.call(time) }
+                if @info_view.display(layout.task)
+                    @info_view.present
+                end
+            end
+
+            def update_vertical_range
+                return unless @vertical_adjustment
+
+                sync_scroll do
+                    @vertical_adjustment.upper = [current_tasks.size, 0].max
+                    @vertical_adjustment.page_size = 1
+                end
+            end
+
+            # --- Cairo drawing helpers -----------------------------------
+
+            def apply_pen(cr, pen)
+                pen.color.apply(cr)
+                cr.set_line_width(pen.width || 1)
+                cr.set_dash(pen.dot? ? [3, 3] : [])
+            end
+
+            def draw_rectangle(cr, x, y, width, height, brush, pen)
+                cr.save
+                cr.rectangle(x, y, width, height)
+                if brush && brush.color
+                    brush.color.apply(cr)
+                    cr.fill_preserve
+                end
+                if pen && pen.color
+                    apply_pen(cr, pen)
+                    cr.stroke
+                else
+                    cr.new_path
+                end
+                cr.restore
+            end
+
+            def draw_rectangle_outline(cr, x, y, width, height, pen)
+                cr.save
+                cr.rectangle(x, y, width, height)
+                apply_pen(cr, pen)
+                cr.stroke
+                cr.restore
+            end
+
+            def draw_ellipse(cr, center_x, center_y, radius, brush, pen)
+                cr.save
+                cr.translate(center_x, center_y)
+                cr.arc(0, 0, radius, 0, 2 * Math::PI)
+                if brush && brush.color
+                    brush.color.apply(cr)
+                    cr.fill_preserve
+                end
+                if pen && pen.color
+                    apply_pen(cr, pen)
+                    cr.stroke
+                else
+                    cr.new_path
+                end
+                cr.restore
+            end
+
+            def draw_text(cr, x, baseline, text, pen)
+                cr.save
+                cr.select_font_face("sans")
+                cr.set_font_size(FONT_SIZE)
+                pen.color.apply(cr)
+                cr.move_to(x, baseline)
+                cr.show_text(text.to_s)
+                cr.restore
+            end
+
+            def draw_line(cr, x1, y1, x2, y2, pen)
+                cr.save
+                apply_pen(cr, pen)
+                cr.move_to(x1, y1)
+                cr.line_to(x2, y2)
+                cr.stroke
+                cr.restore
             end
         end
     end

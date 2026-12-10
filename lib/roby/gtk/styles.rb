@@ -1,42 +1,44 @@
 # frozen_string_literal: true
 
+require "roby/gtk/geometry"
+
 module Roby
-    module GUI
+    module GTK
         EVENT_CIRCLE_RADIUS = 3
         TASK_EVENT_SPACING  = 5
         DEFAULT_TASK_WIDTH = 20
         DEFAULT_TASK_HEIGHT = 10
-        ARROW_COLOR   = Qt::Color.new("black")
+        ARROW_COLOR   = Color.new("black")
         ARROW_OPENING = 30
         ARROW_SIZE    = 10
 
         TASK_BRUSH_COLORS = {
-            pending: Qt::Color.new("#6DF3FF"),
-            running: Qt::Color.new("#B0FFA6"),
-            success: Qt::Color.new("#E2E2E2"),
-            finished: Qt::Color.new("#E2A8A8"),
-            finalized: Qt::Color.new("#555555")
+            pending: Color.new("#6DF3FF"),
+            running: Color.new("#B0FFA6"),
+            success: Color.new("#E2E2E2"),
+            finished: Color.new("#E2A8A8"),
+            finalized: Color.new("#555555")
         }.freeze
-        TASK_BRUSHES = TASK_BRUSH_COLORS.transform_values { |color| Qt::Brush.new(color) }
+        TASK_BRUSHES = TASK_BRUSH_COLORS.transform_values { |color| Brush.new(color) }
                                         .freeze
 
         TASK_PEN_COLORS = {
-            pending: Qt::Color.new("#6DF3FF"),
-            running: Qt::Color.new("#B0FFA6"),
-            success: Qt::Color.new("#E2E2E2"),
-            finished: Qt::Color.new("#E2A8A8"),
-            finalized: Qt::Color.new("#555555")
+            pending: Color.new("#6DF3FF"),
+            running: Color.new("#B0FFA6"),
+            success: Color.new("#E2E2E2"),
+            finished: Color.new("#E2A8A8"),
+            finalized: Color.new("#555555")
         }.freeze
-        TASK_PENS = TASK_PEN_COLORS.transform_values { |color| Qt::Pen.new(color) }
+        TASK_PENS = TASK_PEN_COLORS.transform_values { |color| Pen.new(color) }
                                    .freeze
 
-        TASK_NAME_COLOR = Qt::Color.new("black")
-        TASK_NAME_PEN = Qt::Pen.new(TASK_NAME_COLOR)
-        TASK_MESSAGE_COLOR = Qt::Color.new("#606060")
-        TASK_MESSAGE_PEN = Qt::Pen.new(TASK_MESSAGE_COLOR)
+        TASK_NAME_COLOR = Color.new("black")
+        TASK_NAME_PEN = Pen.new(TASK_NAME_COLOR)
+        TASK_MESSAGE_COLOR = Color.new("#606060")
+        TASK_MESSAGE_PEN = Pen.new(TASK_MESSAGE_COLOR)
         TASK_MESSAGE_MARGIN = 10
-        EVENT_NAME_COLOR = Qt::Color.new("black")
-        EVENT_NAME_PEN = Qt::Pen.new(EVENT_NAME_COLOR)
+        EVENT_NAME_COLOR = Color.new("black")
+        EVENT_NAME_PEN = Pen.new(EVENT_NAME_COLOR)
         TASK_FONTSIZE = 10
 
         PENDING_EVENT_COLOR    = "black" # default color for events
@@ -71,8 +73,8 @@ module Roby
         }.freeze
 
         EVENT_STYLES = EVENT_COLORS.transform_values do |colors|
-            [Qt::Brush.new(Qt::Color.new(colors[0])),
-             Qt::Pen.new(Qt::Color.new(colors[1]))]
+            [Brush.new(Color.new(colors[0])),
+             Pen.new(Color.new(colors[1]))]
         end.freeze
 
         TIMELINE_RULER_LINE_LENGTH = 10

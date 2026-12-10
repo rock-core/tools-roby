@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
-require "roby/gui/relations_view/relations_canvas"
+require "roby/gtk/relations_view/relations_canvas"
 
 module Roby
-    module GUI
+    module GTK
         module ModelViews
             # Handler class to display information about a task model
-            class Task < Qt::Object
+            class Task < Object
                 attr_reader :page
 
                 def initialize(page)
@@ -41,8 +41,6 @@ module Roby
                     end
                     page.push("Roby Task Model", TEMPLATE.result(binding), push_options)
                 end
-
-                signals "updated()"
             end
         end
     end

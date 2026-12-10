@@ -244,7 +244,7 @@ module Roby
                          Roby::Transaction::TaskProxy,
                          Roby::Transaction::PlanObjectProxy,
                          Roby::Transaction::Proxying],
-                        proxy_m.ancestors.find_all { |k| k.name !~ /GUI/ }
+                        proxy_m.ancestors.find_all { |k| k.name !~ /GUI|GTK/ }
                     )
                 end
             end
