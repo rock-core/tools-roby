@@ -23,7 +23,7 @@ log:
   #
   # The default is stats
   #
-  events: true
+  events: stats
 
   # Whether Roby's internal timepoints should be logged as well
   #
@@ -31,8 +31,15 @@ log:
   # They do generate an order of magnitude more data than the system's events.
   # One would enable this only to debug unexpected timing issues
   #
+  # Note that it is possible to log timepoints in stats mode
+  #
   # This value can be overriden on the "run" command line with --log-timepoints
   timepoints: false
+
+  # The size of the queue between the log thread and the main execution thread
+  #
+  # Set to zero to disable logging in a thread. The default is 50
+  queue_size: 50
 
   # Logging levels.
   #
