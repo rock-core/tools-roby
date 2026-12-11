@@ -69,11 +69,11 @@ module Roby
                 @current_cycle = []
                 @sync = true
                 @dump_time = 0
-                @mutex = Mutex.new
                 @log_timepoints = log_timepoints
 
                 return unless queue_size > 0
 
+                @mutex = Mutex.new
                 @dump_queue  = SizedQueue.new(queue_size)
                 @dump_thread = Thread.new(&method(:dump_loop))
             end
@@ -83,14 +83,15 @@ module Roby
             end
 
             def synchronize(&block)
-                @mutex.synchronize(&block)
+                if @mutex
+                    @mutex.synchronize(&block)
+                else
+                    yield
+                end
             end
 
             def log_queue_size
-                if threaded? then @dump_queue.size
-                else
-                    0
-                end
+                @dump_queue&.size || 0
             end
 
             def threaded?
@@ -164,7 +165,7 @@ module Roby
             end
 
             def dump_timepoint(event, time, args)
-                return if stats_mode? || !log_timepoints?
+                return unless log_timepoints?
 
                 synchronize do
                     @current_cycle << event << time.tv_sec << time.tv_usec << args
@@ -198,7 +199,8 @@ module Roby
                     logfile.flush if sync?
                     @current_cycle.clear
                 end
-            ensure @dump_time += (Time.now - start)
+            ensure
+                @dump_time += (Time.now - start)
             end
 
             # Main dump loop if the logger is threaded
