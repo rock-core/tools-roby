@@ -180,7 +180,8 @@ module Roby
                 synchronize do
                     append_message(name, time, args)
                 end
-            ensure @dump_time += (Time.now - start)
+            ensure
+                @dump_time += (Time.now - start) if start
             end
 
             def flush_cycle(*last_message)
